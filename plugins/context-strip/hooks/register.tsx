@@ -1,22 +1,8 @@
-import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, SessionContextUsage } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
-import type { ChecklistBoard, Reading } from '../types'
-
-const reading = atom({ plugin: 'context-strip', key: 'reading' } as const, null)
-
-/** Points below the compaction line at which the context part turns to a warning. */
-const WARN_WITHIN = 10
-
-/** The context part's text: "Context: 42%". */
-export function label(percent: number): string {
-  return `Context: ${percent}%`
-}
-
-/** Whether the reading is close enough to the compaction line to warn. */
-export function isNear(r: Reading): boolean {
-  if (r.percent === undefined) return false
-  return r.percent >= (r.compactAt ?? 100) - WARN_WITHIN
+/** The part of the checklist mod's state the strip reads (it never writes it). */
+export type ChecklistBoard = {
+  tasks: { status: 'proposed' | 'next' | 'in_progress' | 'done' }[]
 }
 
 /** "1 now · 2 up next · 3 proposed", as the checklist mod's own band words it. */
@@ -31,30 +17,6 @@ export function checklistSummary(board: ChecklistBoard): string {
     .filter(([n]) => n > 0)
     .map(([n, words]) => `${n} ${words}`)
     .join(' · ')
-}
-
-/** Reads the window, plus a free local estimate of where auto-compact starts. */
-async function measure($: EngineInterface, context?: SessionContextUsage): Promise<void> {
-  let ctx = context
-  let compactAt: number | undefined
-  try {
-    const usage = await $.session.usage({ breakdown: 'summary' })
-    ctx = ctx ?? usage.context
-    const b = usage.context.breakdown
-    if (b && ctx.window > 0) {
-      const buffer = b.categories
-        .filter(c => c.kind === 'buffer')
-        .reduce((sum, c) => sum + c.tokens, 0)
-      if (buffer > 0) compactAt = Math.round(((b.rawMaxTokens - buffer) / ctx.window) * 100)
-    }
-  } catch {
-    // No breakdown (no session bound yet): keep the plain figures.
-    if (!ctx) ctx = (await $.session.usage()).context
-  }
-  const next: Reading = { percent: ctx.percent, compactAt }
-  await update($, reading, () => next)
-  // The desktop app doesn't redraw the band when a value it read changes.
-  $.ui.invalidate('ui.render')
 }
 
 // Whether the checklist mod is loaded, by its /checklist command; looked up
@@ -224,8 +186,8 @@ async function openTasks($: EngineInterface, surface: string): Promise<void> {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
-    await measure($).catch(() => undefined)
     await refreshTasks($).catch(() => undefined)
+    $.ui.invalidate('ui.render')
     return result
   })
 
@@ -261,7 +223,8 @@ export const register: Register = on => {
 
   on('session.measure', async ($, e, next) => {
     hasChecklist = undefined
-    if (e.changed.includes('context')) await measure($, e.context).catch(() => undefined)
+    // The desktop app doesn't redraw the band when a value it read changes.
+    $.ui.invalidate('ui.render')
     return next(e)
   })
 
@@ -273,31 +236,12 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
-    const r = await read($, reading)
-    const percent = r?.percent
     const checklist = await checklistPart($).catch(() => undefined)
     const tasks = await runningTasks($).catch(() => 0)
-    if (percent === undefined && checklist === undefined && tasks === 0) return next(e)
+    if (checklist === undefined && tasks === 0) return next(e)
 
     const { Box, Button, Text } = $.ui.resolve(e)
     const surface = e.surface
-    const context =
-      percent === undefined ? null : r !== null && isNear(r) ? (
-        <Text color="warning">{label(percent)}</Text>
-      ) : (
-        <Text dimColor>{label(percent)}</Text>
-      )
-    const right =
-      tasks === 0 ? (
-        context
-      ) : (
-        <Box flexDirection="row" gap={2}>
-          <Button key="open-tasks" plain label={tasksLabel(tasks)} onPress={() => void openTasks($, surface).catch(() => undefined)}>
-            <Text dimColor>{tasksLabel(tasks)}</Text>
-          </Button>
-          {context}
-        </Box>
-      )
 
     return (
       <Box flexDirection="row" justifyContent="space-between" width={e.props.bodyColumns}>
@@ -313,7 +257,11 @@ export const register: Register = on => {
             Checklist: <Text dimColor>{checklist}</Text>
           </Button>
         )}
-        {right}
+        {tasks > 0 && (
+          <Button key="open-tasks" plain label={tasksLabel(tasks)} onPress={() => void openTasks($, surface).catch(() => undefined)}>
+            <Text dimColor>{tasksLabel(tasks)}</Text>
+          </Button>
+        )}
       </Box>
     )
   })

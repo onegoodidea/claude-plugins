@@ -13,44 +13,20 @@ const VIEW = {
 
 const BAND = { plugin: 'context-strip', component: 'AbovePrompt', requestId: 'band', props: VIEW } as const
 
-/** A summary breakdown whose 33K buffer puts auto-compact at 84% of a 200K window. */
-const BREAKDOWN = {
-  categories: [
-    { name: 'Messages', tokens: 84_000, color: 'text', isDeferred: false, kind: 'used' },
-    { name: 'Autocompact buffer', tokens: 33_000, color: 'inactive', isDeferred: false, kind: 'buffer' },
-  ],
-  totalTokens: 84_000,
-  maxTokens: 200_000,
-  rawMaxTokens: 200_000,
-  autocompactSource: 'model-default',
-  percentage: 42,
-  gridRows: [],
-  model: 'claude-opus-5-5',
-}
-
-/** `tasks` undefined: loaded, never used. */
-type Checklist = { tasks?: { status: string }[]; isPaneOpen: boolean }
+/** `tasks` undefined: loaded, never used. `isLoaded` false: not loaded yet. */
+type Checklist = { tasks?: { status: string }[]; isPaneOpen: boolean; isLoaded?: boolean }
 
 /**
- * Stands for the engine beneath the mod: the context figures it reports, and,
- * when `checklist` is given, the checklist mod's values (absent: not loaded).
+ * Stands for the engine beneath the mod and, when `checklist` is given, the
+ * checklist mod's command and values (absent: not loaded).
  */
-function engine(on: On, percent: () => number | undefined, checklist?: Checklist) {
-  on('session.usage', () =>
-    ({
-      value: {
-        startedAt: 0,
-        context: { tokens: undefined, window: 200_000, percent: percent(), breakdown: BREAKDOWN },
-        rateLimits: [],
-      },
-    }) as never,
-  )
+function engine(on: On, checklist?: Checklist) {
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.measure', (_, e) => ({ changed: e.changed }))
   on('ui.invalidate', () => ({ value: undefined }) as never)
   on('command.list', () =>
     ({
-      value: checklist === undefined ? [] : [{ name: 'checklist', description: '', source: 'plugin', plugin: 'checklist' }],
+      value: checklist === undefined || checklist.isLoaded === false ? [] : [{ name: 'checklist', description: '', source: 'plugin', plugin: 'checklist' }],
     }) as never,
   )
   on('state.get', ($, e, next) => {
@@ -71,30 +47,8 @@ function engine(on: On, percent: () => number | undefined, checklist?: Checklist
 
 const OPEN_ITEMS = [{ status: 'next' }, { status: 'next' }, { status: 'proposed' }, { status: 'done' }]
 
-test('with no checklist, the strip is the context alone, on every surface', async ($, on) => {
-  engine(on, () => 42)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-
-  for (const surface of ['terminal', 'desktop', 'mobile'] as const) {
-    const ui = await $.ui.mount({ ...BAND, surface })
-    expect((await ui.find({ type: 'Text', text: /Context/ }))?.text).toBe('Context: 42%')
-    expect(await ui.find({ type: 'Text', text: /up next/ })).toBeUndefined()
-    await ui.unmount()
-  }
-})
-
-test('with open checklist items and its pane closed, both share the strip', async ($, on) => {
-  engine(on, () => 42, { tasks: OPEN_ITEMS, isPaneOpen: false })
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text', text: /up next/ }))?.text).toBe('2 up next · 1 proposed')
-  expect((await ui.find({ type: 'Text', text: /Context/ }))?.text).toBe('Context: 42%')
-  await ui.unmount()
-})
-
-test('the checklist part shows before the first context reading', async ($, on) => {
-  engine(on, () => undefined, { tasks: OPEN_ITEMS, isPaneOpen: false })
+test('with open checklist items and its pane closed, the strip shows its summary', async ($, on) => {
+  engine(on, { tasks: OPEN_ITEMS, isPaneOpen: false })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
@@ -104,17 +58,16 @@ test('the checklist part shows before the first context reading', async ($, on) 
 })
 
 test('with the checklist pane open, the strip still shows its summary', async ($, on) => {
-  engine(on, () => 42, { tasks: OPEN_ITEMS, isPaneOpen: true })
+  engine(on, { tasks: OPEN_ITEMS, isPaneOpen: true })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /up next/ }))?.text).toBe('2 up next · 1 proposed')
-  expect((await ui.find({ type: 'Text', text: /Context/ }))?.text).toBe('Context: 42%')
   await ui.unmount()
 })
 
 test('a checklist never used shows, so it can be opened', async ($, on) => {
-  engine(on, () => 42, { isPaneOpen: false })
+  engine(on, { isPaneOpen: false })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
@@ -123,7 +76,7 @@ test('a checklist never used shows, so it can be opened', async ($, on) => {
 })
 
 test('a checklist with only done items says nothing is open', async ($, on) => {
-  engine(on, () => 42, { tasks: [{ status: 'done' }], isPaneOpen: false })
+  engine(on, { tasks: [{ status: 'done' }], isPaneOpen: false })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
@@ -132,7 +85,7 @@ test('a checklist with only done items says nothing is open', async ($, on) => {
 })
 
 test('with nothing to show, the band goes to the engine', async ($, on) => {
-  engine(on, () => undefined)
+  engine(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
@@ -142,23 +95,23 @@ test('with nothing to show, the band goes to the engine', async ($, on) => {
 
 const ROWS = [
   { plugin: 'checklist', tree: { type: 'Text', props: {}, children: ['Checklist: 2 up next'] } },
-  { plugin: 'context-strip', tree: { type: 'Text', props: {}, children: ['Context: 42%'] } },
+  { plugin: 'context-strip', tree: { type: 'Text', props: {}, children: ['1 background task'] } },
 ]
 
 test('the checklist’s own row goes while the strip carries its summary', async ($, on) => {
-  engine(on, () => 42, { tasks: OPEN_ITEMS, isPaneOpen: false })
+  engine(on, { tasks: OPEN_ITEMS, isPaneOpen: false })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const list = { plugin: 'context-strip', component: 'AbovePromptList', requestId: 'band', surface: 'desktop' } as const
   const ui = await $.ui.mount({ ...list, props: { ...VIEW, rows: ROWS } } as never)
   // The test's core stacks the rows the hook leaves.
   expect(await ui.find({ type: 'Text', text: /Checklist/ })).toBeUndefined()
-  expect((await ui.find({ type: 'Text', text: /Context/ }))?.text).toBe('Context: 42%')
+  expect((await ui.find({ type: 'Text', text: /background/ }))?.text).toBe('1 background task')
   await ui.unmount()
 })
 
 test('without the checklist mod, the band’s rows are left as they are', async ($, on) => {
-  engine(on, () => 42)
+  engine(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const list = { plugin: 'context-strip', component: 'AbovePromptList', requestId: 'band', surface: 'desktop' } as const
@@ -167,19 +120,19 @@ test('without the checklist mod, the band’s rows are left as they are', async 
   await ui.unmount()
 })
 
-test('a measurement moves the strip', async ($, on) => {
-  let percent = 10
-  engine(on, () => percent)
+test('a checklist loaded after the session started shows after the next measurement', async ($, on) => {
+  const checklist: Checklist = { tasks: OPEN_ITEMS, isPaneOpen: false, isLoaded: false }
+  engine(on, checklist)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  percent = 80
-  await $.session.measure({
-    context: { tokens: 160_000, window: 200_000, percent: 80 },
-    rateLimits: [],
-    changed: ['context'],
-  } as never)
 
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text', text: /Context/ }))?.text).toBe('Context: 80%')
+  let ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('engine')
+  await ui.unmount()
+
+  checklist.isLoaded = true
+  await $.session.measure({ context: { window: 200_000 }, rateLimits: [], changed: ['context'] } as never)
+  ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /up next/ }))?.text).toBe('2 up next · 1 proposed')
   await ui.unmount()
 })
 
@@ -193,7 +146,7 @@ function backgroundBash(on: On, taskId: string) {
 }
 
 test('with no background tasks, the strip shows no count', async ($, on) => {
-  engine(on, () => 42)
+  engine(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
 
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
@@ -202,7 +155,7 @@ test('with no background tasks, the strip shows no count', async ($, on) => {
 })
 
 test('a background shell shows its count until its notification says it ended', async ($, on) => {
-  engine(on, () => 42)
+  engine(on)
   backgroundBash(on, 'b1')
   on('prompt.submit', (_, e) => ({ text: e.text }) as never)
   on('agent.list', () => ({ value: [] }) as never)
@@ -211,7 +164,6 @@ test('a background shell shows its count until its notification says it ended', 
   await $.tool.call({ tool: 'Bash', command: 'sleep 60', run_in_background: true })
   let ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /background/ }))?.text).toBe('1 background task')
-  expect((await ui.find({ type: 'Text', text: /Context/ }))?.text).toBe('Context: 42%')
   await ui.unmount()
 
   await $.prompt.submit({
@@ -224,7 +176,7 @@ test('a background shell shows its count until its notification says it ended', 
 })
 
 test('running agents count, idle and finished ones don’t', async ($, on) => {
-  engine(on, () => 42)
+  engine(on)
   on('agent.list', () =>
     ({ value: [{ id: 'a', status: 'running' }, { id: 'b', status: 'waiting' }, { id: 'c', status: 'idle' }, { id: 'd', status: 'completed' }] }) as never,
   )
@@ -235,18 +187,8 @@ test('running agents count, idle and finished ones don’t', async ($, on) => {
   await ui.unmount()
 })
 
-test('the count shows even before the first context reading', async ($, on) => {
-  engine(on, () => undefined)
-  on('agent.list', () => ({ value: [{ id: 'a', status: 'running' }] }) as never)
-  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect((await ui.find({ type: 'Text', text: /background/ }))?.text).toBe('1 background task')
-  await ui.unmount()
-})
-
 test('on the desktop, a click on the count opens the app’s Tasks pane', async ($, on) => {
-  engine(on, () => 42)
+  engine(on)
   on('agent.list', () => ({ value: [{ id: 'a', status: 'running' }] }) as never)
   const shown: unknown[] = []
   on('tool.call', { tool: 'mcp__ccd_view__show_pane' } as never, (_, e) => {
@@ -262,7 +204,7 @@ test('on the desktop, a click on the count opens the app’s Tasks pane', async 
 })
 
 test('in the terminal, a click on the count runs /tasks', async ($, on) => {
-  engine(on, () => 42)
+  engine(on)
   on('agent.list', () => ({ value: [{ id: 'a', status: 'running' }] }) as never)
   const ran: string[] = []
   on('command.run', (_, e) => {
@@ -310,7 +252,7 @@ function liveShell(on: On, clock: { now: number }, host: Host) {
 
 
 test('a shell stopped from the app leaves the count once its process is gone', async ($, on) => {
-  engine(on, () => 42)
+  engine(on)
   const clock = { now: 1_000 }
   const host: Host = { held: new Set([OUTPUT]), alive: new Set(['100']), ran: [] }
   liveShell(on, clock, host)
@@ -334,7 +276,7 @@ test('a shell stopped from the app leaves the count once its process is gone', a
 })
 
 test('lsof runs once per shell, and ps does the checks after', async ($, on) => {
-  engine(on, () => 42)
+  engine(on)
   const clock = { now: 1_000 }
   const host: Host = { held: new Set([OUTPUT]), alive: new Set(['100']), ran: [] }
   liveShell(on, clock, host)
@@ -347,7 +289,7 @@ test('lsof runs once per shell, and ps does the checks after', async ($, on) => 
 })
 
 test('a new shell isn’t dropped before it has opened its output file', async ($, on) => {
-  engine(on, () => 42)
+  engine(on)
   const clock = { now: 1_000 }
   liveShell(on, clock, { held: new Set(), alive: new Set(), ran: [] })
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
@@ -359,7 +301,7 @@ test('a new shell isn’t dropped before it has opened its output file', async (
 })
 
 test('a notification riding along with the person’s prompt still ends its task', async ($, on) => {
-  engine(on, () => 42)
+  engine(on)
   backgroundBash(on, 'b3')
   on('prompt.submit', (_, e) => ({ text: e.text }) as never)
   on('agent.list', () => ({ value: [] }) as never)
